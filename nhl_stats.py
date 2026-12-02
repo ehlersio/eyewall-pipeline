@@ -13,7 +13,7 @@ import time
 from collections import defaultdict
 
 from db import NHL_SEASON, get_client, upsert
-from pipeline_common import FetchError, nhl_get, select_all
+from pipeline_common import FetchError, nhl_get, nhl_stats_get_all, select_all
 
 NHL_BASE = "https://api-web.nhle.com/v1"
 STATS_BASE = "https://api.nhle.com/stats/rest/en"
@@ -151,85 +151,41 @@ def fetch_roster(team: str, season: int) -> list:
     return players
 
 
-def fetch_skater_stats(season: int, game_type: int) -> list:
-    """Fetch all skater summary stats from NHL stats API."""
-    sort = '[{"property":"points","direction":"DESC"},{"property":"playerId","direction":"ASC"}]'
-    exp = f"seasonId={season} and gameTypeId={game_type}"
-    url = f"{STATS_BASE}/skater/summary"
-    params = {
-        "isAggregate": "false",
-        "isGame": "false",
-        "sort": sort,
-        "start": 0,
-        "limit": -1,
-        "cayenneExp": exp,
-    }
+def _desc(prop: str) -> dict:
+    return {"property": prop, "direction": "DESC"}
+
+
+def _season_report(report: str, season: int, game_type: int, sort: list) -> list:
+    """Every row of a season stats report, or [] (logged) if the fetch fails.
+    Paged: the API returns at most 100 rows a request (see nhl_stats_get_all),
+    so a single limit=-1 read had been keeping only the top 100 of ~800
+    skaters by the sort below."""
     try:
-        data = nhl_get(url, params)
+        return nhl_stats_get_all(report, f"seasonId={season} and gameTypeId={game_type}", sort=sort)
     except FetchError as e:
         print(f"  ERROR: {e}")
         return []
-    return data.get("data", [])
+
+
+def fetch_skater_stats(season: int, game_type: int) -> list:
+    """Fetch all skater summary stats from NHL stats API."""
+    return _season_report("skater/summary", season, game_type, [_desc("points")])
 
 
 def fetch_skater_scoring(season: int, game_type: int) -> dict:
     """Fetch primary/secondary assist breakdown — returns dict keyed by playerId."""
-    sort = '[{"property":"points","direction":"DESC"},{"property":"playerId","direction":"ASC"}]'
-    exp = f"seasonId={season} and gameTypeId={game_type}"
-    url = f"{STATS_BASE}/skater/scoringpergame"
-    params = {
-        "isAggregate": "false",
-        "isGame": "false",
-        "sort": sort,
-        "start": 0,
-        "limit": -1,
-        "cayenneExp": exp,
-    }
-    try:
-        data = nhl_get(url, params)
-    except FetchError as e:
-        print(f"  ERROR: {e}")
-        return {}
-    return {r["playerId"]: r for r in data.get("data", [])}
+    rows = _season_report("skater/scoringpergame", season, game_type, [_desc("points")])
+    return {r["playerId"]: r for r in rows}
 
 
 def fetch_skater_realtime(season: int, game_type: int) -> dict:
     """Fetch hits, blocks, takeaways, giveaways — returns dict keyed by playerId."""
-    exp = f"seasonId={season} and gameTypeId={game_type}"
-    url = f"{STATS_BASE}/skater/realtime"
-    params = {
-        "isAggregate": "false",
-        "isGame": "false",
-        "sort": '[{"property":"hits","direction":"DESC"}]',
-        "start": 0,
-        "limit": -1,
-        "cayenneExp": exp,
-    }
-    try:
-        data = nhl_get(url, params)
-    except FetchError as e:
-        print(f"  ERROR: {e}")
-        return {}
-    return {r["playerId"]: r for r in data.get("data", [])}
+    rows = _season_report("skater/realtime", season, game_type, [_desc("hits")])
+    return {r["playerId"]: r for r in rows}
 
 
 def fetch_goalie_stats(season: int, game_type: int) -> list:
-    exp = f"seasonId={season} and gameTypeId={game_type}"
-    url = f"{STATS_BASE}/goalie/summary"
-    params = {
-        "isAggregate": "false",
-        "isGame": "false",
-        "sort": '[{"property":"wins","direction":"DESC"}]',
-        "start": 0,
-        "limit": -1,
-        "cayenneExp": exp,
-    }
-    try:
-        data = nhl_get(url, params)
-    except FetchError as e:
-        print(f"  ERROR: {e}")
-        return []
-    return data.get("data", [])
+    return _season_report("goalie/summary", season, game_type, [_desc("wins")])
 
 
 def fetch_team_stats(season: int, game_type: int) -> list:
