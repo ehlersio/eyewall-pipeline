@@ -846,7 +846,7 @@ class TestLeaders:
         assert len(ship.call_args.args[3]) == 2
 
     def test_nhl_api_failure_retries_later(self):
-        with patch.object(ig, "fetch_nhl_stats", side_effect=ig.httpx.ConnectError("down")):
+        with patch.object(ig, "fetch_nhl_stats", side_effect=ig.FetchError("down")):
             assert ig.post_leaders(MagicMock(), 20262027, TODAY, False) == 1
 
 

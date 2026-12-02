@@ -269,6 +269,15 @@ def test_no_games_in_the_week_posts_nothing():
     ship.assert_not_called()
 
 
+def test_nhl_api_failure_retries_later():
+    with (
+        patch.object(mc, "fetch_report", side_effect=mc.FetchError("down")),
+        patch.object(mc.sp, "ship") as ship,
+    ):
+        assert mc.post_milk_carton(MagicMock(), date(2026, 8, 3), dry_run=True) == 1
+    ship.assert_not_called()
+
+
 def test_post_ships_the_headliner_first():
     summary = [
         sk_summary(1, "Rough Week", "TBL", gp=1, day=f"2026-04-0{d}", pm=-2) for d in (6, 8, 10)

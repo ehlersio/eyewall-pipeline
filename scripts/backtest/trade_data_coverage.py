@@ -46,11 +46,9 @@ import os
 from collections import Counter, defaultdict
 from datetime import date
 
-import requests
-
 import nhl_contracts as nc
 from db import get_client
-from pipeline_common import get_logger, select_all
+from pipeline_common import get_logger, nhl_stats_get_all, select_all
 from scripts.backtest import deadline_rosters
 from trade_candidacy import (  # shared with the candidacy backtest and nightly job
     ContractIndex,
@@ -61,7 +59,6 @@ from trade_candidacy import (  # shared with the candidacy backtest and nightly 
 
 log = get_logger(__name__)
 
-NHL_STATS = "https://api.nhle.com/stats/rest/en"
 FIRST_SEASON = 2015  # start year; 2014-15 has only half a season of transactions
 OUT = "docs/trade_data_coverage_results.md"
 
@@ -233,15 +230,8 @@ def fetch_multi_team(year: int) -> set[int]:
     (teamAbbrevs "PIT,CAR"): moved by trade or waiver claim during the season."""
     out = set()
     for kind in ("skater", "goalie"):
-        r = requests.get(
-            f"{NHL_STATS}/{kind}/summary",
-            params={"limit": -1, "cayenneExp": f"seasonId={year}{year + 1} and gameTypeId=2"},
-            timeout=60,
-        )
-        r.raise_for_status()
-        out |= {
-            d["playerId"] for d in r.json().get("data") or [] if "," in (d.get("teamAbbrevs") or "")
-        }
+        rows = nhl_stats_get_all(f"{kind}/summary", f"seasonId={year}{year + 1} and gameTypeId=2")
+        out |= {d["playerId"] for d in rows if "," in (d.get("teamAbbrevs") or "")}
     return out
 
 

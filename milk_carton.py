@@ -52,6 +52,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageOps
 import moneypuck
 import social_posts as sp
 from db import get_client
+from pipeline_common import FetchError, nhl_stats_get_all
 
 KIND = "milk-carton"
 
@@ -497,7 +498,7 @@ def post_milk_carton(client, day, dry_run):
             fetch_report("skater", "penalties", exp),
         )
         goalies = week_goalie_totals(fetch_report("goalie", "summary", exp))
-    except httpx.HTTPError as e:
+    except FetchError as e:
         print(f"  NHL stats fetch failed: {e}")
         return 1
 
@@ -530,14 +531,10 @@ def post_milk_carton(client, day, dry_run):
 
 
 def fetch_report(kind, report, cayenne):
-    """An NHL stats report other than summary (realtime, penalties), per game."""
-    res = httpx.get(
-        f"{sp.NHL_STATS}/{kind}/{report}",
-        params={"isAggregate": "false", "isGame": "true", "limit": -1, "cayenneExp": cayenne},
-        timeout=60,
-    )
-    res.raise_for_status()
-    return res.json().get("data", [])
+    """Every per-game row of an NHL stats report (summary, realtime,
+    penalties). Paged -- a week is ~1,900 skater-games and the API returns at
+    most 100 a request. Raises FetchError."""
+    return nhl_stats_get_all(f"{kind}/{report}", cayenne, is_game=True)
 
 
 def run(day=None, dry_run=False):

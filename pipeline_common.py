@@ -4,7 +4,8 @@ pipeline_common.py — shared helpers NOT already covered by db.py.
 db.py already provides the Supabase client (get_client), NHL_SEASON, and
 PRIMARY_TEAM_ABBR — import those directly from db.py, don't duplicate them
 here. This module only adds what db.py doesn't: NHL API and HockeyTech
-statviewfeed GET helpers and shared logging setup.
+statviewfeed GET helpers (nhl_stats_get_all() for every row of an NHL stats
+REST report) and shared logging setup.
 
 Usage:
     from db import get_client
@@ -101,6 +102,113 @@ def nhl_get(
         if attempt < retries - 1:
             _sleep(2**attempt)
     raise FetchError(f"NHL GET failed: {url} -- {last_err} after {retries} attempts")
+
+
+NHL_STATS_BASE = "https://api.nhle.com/stats/rest/en"
+
+# The stats REST API returns at most 100 rows per request whatever `limit`
+# asks for, -1 included (checked 2026-12-02 with limit 100, 200, 500, 1000 and
+# -1: always "100 of 799"). It used to honour limit=-1, so every caller that
+# relied on that silently got the first 100 rows of its sort order.
+NHL_STATS_PAGE_SIZE = 100
+
+# A query's reported `total` never goes above this, and `start` past it
+# returns nothing (a full season of per-game skater rows says "10000"), so a
+# total at the cap may be hiding rows. Narrow such a query (date windows).
+NHL_STATS_TOTAL_CAP = 10000
+
+
+class NhlStatsTruncatedError(FetchError):
+    """nhl_stats_get_all() couldn't read every row a query matches: its
+    total reached NHL_STATS_TOTAL_CAP, or paging ran past max_pages."""
+
+
+def nhl_stats_sort(sort=None, is_game: bool = False) -> str:
+    """`sort` (a JSON string, a list of {"property", "direction"}, or None)
+    plus a unique tiebreaker, as the JSON the API takes.
+
+    Paging needs a total order. Ties on the caller's sort (every skater on
+    0 points, say) come back in no fixed order, so the same player can land
+    on two pages and another on none: an unsorted or points-only read of
+    2026-27's 799 skaters came back with 30 duplicates and 30 missing.
+    Season reports have one row per playerId; per-game (isGame) reports
+    one per playerId and gameId."""
+    if isinstance(sort, str):
+        sort = json.loads(sort)
+    sort = list(sort or [])
+    have = {s["property"] for s in sort}
+    for prop in ("playerId", "gameId") if is_game else ("playerId",):
+        if prop not in have:
+            sort.append({"property": prop, "direction": "ASC"})
+    return json.dumps(sort, separators=(",", ":"))
+
+
+def nhl_stats_get_all(
+    report: str,
+    cayenne: str,
+    *,
+    is_game: bool = False,
+    sort=None,
+    params: dict | None = None,
+    page_size: int = NHL_STATS_PAGE_SIZE,
+    max_pages: int = NHL_STATS_TOTAL_CAP // NHL_STATS_PAGE_SIZE + 1,
+    pause: float = 0,
+    timeout: float = 60,
+    retries: int = 3,
+) -> list[dict]:
+    """Every row of an NHL stats REST report (`report` like "skater/summary",
+    under NHL_STATS_BASE), not just the first page.
+
+    Pages with start/limit over a sort made unique by nhl_stats_sort(), and
+    stops once it has `total` rows or a page comes back empty. `start`
+    advances by the rows actually returned, so a server page smaller than
+    `page_size` costs requests, not rows. `params` adds or overrides query
+    parameters (isAggregate is "false" unless given). `pause` sleeps between
+    pages for callers that make many requests (the API answers 429 under
+    load).
+
+    Raises FetchError when a request fails (from nhl_get), and
+    NhlStatsTruncatedError (a FetchError) when the query's total is at
+    NHL_STATS_TOTAL_CAP or `max_pages` pages haven't reached it, rather than
+    returning a silently short list or looping forever."""
+    url = report if report.startswith("http") else f"{NHL_STATS_BASE}/{report}"
+    base = {
+        "isAggregate": "false",
+        "isGame": "true" if is_game else "false",
+        "sort": nhl_stats_sort(sort, is_game),
+        "cayenneExp": cayenne,
+        **(params or {}),
+    }
+    rows = []
+    for page_no in range(max_pages):
+        if page_no and pause:
+            _sleep(pause)
+        body = nhl_get(
+            url,
+            {**base, "start": len(rows), "limit": page_size},
+            timeout=timeout,
+            retries=retries,
+        )
+        total = body.get("total")
+        if total is not None and total >= NHL_STATS_TOTAL_CAP:
+            raise NhlStatsTruncatedError(
+                f"{report} [{cayenne}]: total {total} is at the API's cap of "
+                f"{NHL_STATS_TOTAL_CAP}; narrow the query"
+            )
+        page = body.get("data") or []
+        if not page:
+            if total is not None and len(rows) < total:
+                log.warning(
+                    f"{report} [{cayenne}]: empty page at {len(rows)} of {total} rows -- "
+                    "the result changed while paging?"
+                )
+            return rows
+        rows.extend(page)
+        if total is not None and len(rows) >= total:
+            return rows
+    raise NhlStatsTruncatedError(
+        f"{report} [{cayenne}]: still short of the total after {max_pages} pages ({len(rows)} rows)"
+    )
 
 
 def hockeytech_statview_get(

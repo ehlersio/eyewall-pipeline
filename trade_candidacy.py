@@ -66,12 +66,11 @@ import numpy as np
 import nhl_contracts as nc
 from db import NHL_SEASON, get_client, upsert
 from injuries import normalize_name
-from pipeline_common import get_logger, nhl_get, select_all
+from pipeline_common import get_logger, nhl_get, nhl_stats_get_all, select_all
 from trade_fit import TRADE_DEADLINES, clause_for
 
 log = get_logger(__name__)
 
-NHL_STATS = "https://api.nhle.com/stats/rest/en"
 MODEL_PATH = "trade_candidacy_model.json"
 
 # The app's contract-value board minimums (eyewallanalytics valueBoard.js).
@@ -81,8 +80,7 @@ TOI_RECENT = 10
 TOI_DOWN = 0.10  # a 10%+ drop in recent ice time is shown as a signal
 CONF_LINE = 8  # the 8th team in a conference holds the last playoff spot
 PAGE_PAUSE = 2.0  # seconds between NHL stats requests (the API answers 429 under load)
-API_ROW_CAP = 10000  # the stats API never reports a total above this
-WINDOW_DAYS = 14  # ~6,000 skater-games: well under the cap
+WINDOW_DAYS = 14  # ~6,000 skater-games: well under NHL_STATS_TOTAL_CAP
 TIERS = ("several", "some")
 
 FEATURES = [
@@ -282,12 +280,9 @@ def fetch_bios(year: int) -> list[dict]:
     """Regular-season skaters and goalies of one season, from the NHL stats API."""
     rows = []
     for kind, name_field in (("skater", "skaterFullName"), ("goalie", "goalieFullName")):
-        body = nhl_get(
-            f"{NHL_STATS}/{kind}/bios",
-            params={"limit": -1, "cayenneExp": f"seasonId={year}{year + 1} and gameTypeId=2"},
-            timeout=60,
-        )
-        for d in body.get("data") or []:
+        for d in nhl_stats_get_all(
+            f"{kind}/bios", f"seasonId={year}{year + 1} and gameTypeId=2", pause=PAGE_PAUSE
+        ):
             rows.append(
                 {
                     "player_id": d["playerId"],
@@ -328,36 +323,26 @@ def date_windows(year, days=WINDOW_DAYS, end=None):
 
 def fetch_game_rows(year, kind, end=None):
     """Every regular-season game row of one season (through `end`) for
-    skaters or goalies. The stats API caps a query's `total` at API_ROW_CAP
-    rows (a season is ~47,000 skater-games), so it's fetched in WINDOW_DAYS-day
-    date windows, each paged by `start` over a stable sort; a window that
-    reaches the cap raises instead of silently truncating."""
+    skaters or goalies. The stats API caps a query's `total` at
+    NHL_STATS_TOTAL_CAP rows (a season is ~47,000 skater-games), so it's
+    fetched in WINDOW_DAYS-day date windows, each paged by
+    nhl_stats_get_all(), which raises on a window that reaches the cap
+    instead of silently truncating."""
     rows = []
-    sort = json.dumps([{"property": "gameId", "direction": "ASC"},
-                       {"property": "playerId", "direction": "ASC"}])  # fmt: skip
     for lo, hi in date_windows(year, end=end):
-        got, start = 0, 0
         cayenne = (f"gameTypeId=2 and seasonId={year}{year + 1} and "
                    f'gameDate>="{lo}" and gameDate<="{hi} 23:59:59"')  # fmt: skip
-        while True:
-            body = nhl_get(
-                f"{NHL_STATS}/{kind}/summary",
-                params={"isAggregate": "false", "isGame": "true", "start": start,
-                        "limit": API_ROW_CAP, "sort": sort, "cayenneExp": cayenne},
-                timeout=120, retries=6,
-            )  # fmt: skip
-            time.sleep(PAGE_PAUSE)
-            total = body.get("total") or 0
-            if total >= API_ROW_CAP:
-                raise RuntimeError(
-                    f"{kind} {lo}..{hi}: {total} rows hits the API cap; shrink WINDOW_DAYS"
-                )
-            page = body.get("data") or []
-            rows += [_game_row(d, kind) for d in page]
-            got += len(page)
-            start += len(page)
-            if not page or got >= total:
-                break
+        got = nhl_stats_get_all(
+            f"{kind}/summary",
+            cayenne,
+            is_game=True,
+            sort=[{"property": "gameId", "direction": "ASC"}],
+            pause=PAGE_PAUSE,
+            timeout=120,
+            retries=6,
+        )
+        time.sleep(PAGE_PAUSE)
+        rows += [_game_row(d, kind) for d in got]
     return rows
 
 

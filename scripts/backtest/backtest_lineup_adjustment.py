@@ -35,13 +35,13 @@ import os
 from collections import defaultdict, deque
 
 import numpy as np
-import requests
 from scipy.optimize import minimize
 
 import elo
 import goalie_starts as gs
 import rapm
 from db import get_client
+from pipeline_common import nhl_stats_get_all
 from scratches import fetch_keyset
 
 CACHE = "lineup_backtest_cache.json"
@@ -49,7 +49,6 @@ RESULTS = "lineup_backtest_results.json"
 SEASONS = [20232024, 20242025, 20252026]
 WINDOW, REGULAR_MIN, MIN_GP_SK, MIN_GP_G = 20, 10, 20, 10
 LN10_400 = math.log(10) / 400
-NHL_STATS = "https://api.nhle.com/stats/rest/en"
 
 client = get_client()
 
@@ -118,11 +117,7 @@ def gsaa_rates(seasons):
     """{(season, goalie_id): goals saved above league-average save % per game}."""
     out = {}
     for s in seasons:
-        rows = requests.get(
-            f"{NHL_STATS}/goalie/summary",
-            params={"limit": -1, "cayenneExp": f"seasonId={s} and gameTypeId=2"},
-            timeout=60,
-        ).json()["data"]
+        rows = nhl_stats_get_all("goalie/summary", f"seasonId={s} and gameTypeId=2")
         league = sum(r["saves"] or 0 for r in rows) / sum(r["shotsAgainst"] or 0 for r in rows)
         for r in rows:
             if (r["gamesPlayed"] or 0) >= MIN_GP_G and r["shotsAgainst"]:

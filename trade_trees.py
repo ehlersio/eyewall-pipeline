@@ -47,10 +47,9 @@ from collections import defaultdict
 from datetime import date
 from itertools import pairwise
 
-import requests
-
 from db import get_client, upsert
 from injuries import normalize_name
+from pipeline_common import nhl_stats_get_all
 from scratches import fetch_keyset
 from trade_parse import parse_entry
 from transactions import ESPN_EARLY_MAX_DAYS, nhl_season_for
@@ -273,7 +272,6 @@ def resolve_pick_group(assets, giver, taker, tx_date, hops, by_overall, last_dra
     return [{"resolved": None, "note": note} for _ in assets]
 
 
-NHL_STATS = "https://api.nhle.com/stats/rest/en"
 FIRST_INDEX_SEASON = 2014  # the transactions backfill starts in 2015
 MIN_FIRST_PREFIX = 3  # "Alex" -> "Alexander", but not "J" -> anyone
 
@@ -281,20 +279,16 @@ MIN_FIRST_PREFIX = 3  # "Alex" -> "Alexander", but not "J" -> anyone
 def fetch_nhl_player_index(last_season, first_season=FIRST_INDEX_SEASON):
     """[(player_id, full_name, last_name)] for every NHL skater and goalie
     who played a regular-season game from first_season on -- the NHL stats
-    API, one request per season and kind. The players table only covers
+    API, paged, per season and kind. The players table only covers
     recent seasons; this is what gives older trade names an NHL id."""
     rows = []
     for year in range(first_season, last_season + 1):
         for kind, name_field in (("skater", "skaterFullName"), ("goalie", "goalieFullName")):
-            r = requests.get(
-                f"{NHL_STATS}/{kind}/summary",
-                params={"limit": -1, "cayenneExp": f"seasonId={year}{year + 1} and gameTypeId=2"},
-                timeout=60,
-            )
-            r.raise_for_status()
             rows += [
                 (d["playerId"], d[name_field], d.get("lastName"))
-                for d in r.json().get("data") or []
+                for d in nhl_stats_get_all(
+                    f"{kind}/summary", f"seasonId={year}{year + 1} and gameTypeId=2"
+                )
             ]
     return rows
 

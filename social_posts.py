@@ -84,6 +84,7 @@ from storage3.exceptions import StorageApiError
 
 import moneypuck
 from db import NHL_SEASON, get_client
+from pipeline_common import FetchError, nhl_stats_get_all
 from scratches import fetch_keyset
 
 ET = ZoneInfo("America/New_York")
@@ -122,7 +123,6 @@ VIDEO_POLL_SECONDS = 10
 VIDEO_POLL_TRIES = 60
 GAME_TYPES = (2, 3)  # regular season, playoffs
 HIGHLIGHTS = 6  # rows per "got it right" / "missed" slide
-NHL_STATS = "https://api.nhle.com/stats/rest/en"
 MP_SEASON_CSV = "https://moneypuck.com/moneypuck/playerData/seasonSummary/{year}/regular/{kind}.csv"
 LEADERS = 5  # skater rows per leaders section
 GOALIE_LEADERS = 3
@@ -404,19 +404,11 @@ def last_week(today):
 
 
 def fetch_nhl_stats(kind, cayenne, is_game):
-    """NHL stats REST summary report (kind: skater|goalie), every row."""
-    res = httpx.get(
-        f"{NHL_STATS}/{kind}/summary",
-        params={
-            "isAggregate": "false",
-            "isGame": str(is_game).lower(),
-            "limit": -1,
-            "cayenneExp": cayenne,
-        },
-        timeout=60,
-    )
-    res.raise_for_status()
-    return res.json().get("data", [])
+    """NHL stats REST summary report (kind: skater|goalie), every row.
+    Paged: the API returns at most 100 rows a request, and the single
+    limit=-1 read this used to make ranked an arbitrary 100 of ~800 skaters
+    (and of ~1,900 skater-games a week). Raises FetchError."""
+    return nhl_stats_get_all(f"{kind}/summary", cayenne, is_game=is_game)
 
 
 def week_skaters(game_rows):
@@ -1411,7 +1403,7 @@ def post_leaders(client, season, today, dry_run):
         week_g = week_goalies(fetch_nhl_stats("goalie", week_exp, True))
         season_sk = season_skaters(fetch_nhl_stats("skater", season_exp, False))
         season_g = season_goalies(fetch_nhl_stats("goalie", season_exp, False))
-    except httpx.HTTPError as e:
+    except FetchError as e:
         print(f"  NHL stats fetch failed: {e}")
         return 1
     season_pts = sorted(season_sk, key=lambda p: (-p["points"], -p["goals"], p["gp"], p["name"]))
