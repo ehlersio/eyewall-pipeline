@@ -43,10 +43,13 @@ name: Social Posts
 # backup at the times below (eyewall-poller src/dispatch.js, SOCIAL_SLOTS,
 # with inputs kind and dry_run=false), because GitHub's own schedule has
 # been starting these 4-5 hours late. The crons under `on: schedule` stay as
-# the fallback: a scheduled run that comes after the Worker's dispatch finds
-# the post already published in social_posts and exits ("Already published
-# everywhere"), so no skip step is needed. Adding or moving a post here
-# means adding or moving its slot in SOCIAL_SLOTS too.
+# the fallback. GitHub has since started them as much as 10-14 hours late,
+# past midnight ET, where the scripts' "today" is the next day: daily posts
+# hit stale data (exit 1) and date-keyed weekly posts were published twice.
+# So the pick step skips (exit 0, nothing posted) any scheduled run that
+# starts before 14:00 UTC, the earliest cron: it belongs to an earlier day's
+# slot. announce is exempt (no Worker slot, post key not dated). Adding or
+# moving a post here means adding or moving its slot in SOCIAL_SLOTS too.
 #   rankings  15:00 / 16:00 Mon  (11am / noon EDT; 10am / 11am EST)
 #   winners   15:30 / 16:30 daily (before the earliest matinee puck drops;
 #             games already under way are left off the card anyway)
@@ -80,8 +83,8 @@ name: Social Posts
 #                 has Saturday's games; needs docs/sql/2026-10-09_social_post_facts.sql
 #   announce      14:00 / 18:00 daily -- the one post with no Worker slot:
 #                 announcements aren't time-bound, so GitHub's own (late)
-#                 schedule is enough. A missed day: dispatch kind=announce
-#                 with date=YYYY-MM-DD.
+#                 schedule is enough (its runs skip the late-run guard).
+#                 A missed day: dispatch kind=announce with date=YYYY-MM-DD.
 # The Team Trends posts wait until every team has 10 games (exit 0 before).
 
 on:
@@ -185,6 +188,24 @@ jobs:
             '') kind="$INPUT_KIND" ;;
             *) echo "Unmapped schedule: $SCHEDULE"; exit 1 ;;
           esac
+          # Late-fallback guard (scheduled runs only; a dispatch runs at any
+          # hour). GitHub has started these crons 10-14 hours late, past
+          # midnight ET, where the scripts' "today" is the next day: stale-data
+          # failures and duplicate date-keyed posts. A scheduled run starting
+          # before this hour belongs to an earlier day's slot, and the Worker
+          # has already dispatched the real post. Must stay <= the earliest
+          # cron hour above. announce is exempt: it has no Worker slot, and its
+          # post key is the announcement's slug, so a late run can't duplicate.
+          LATE_FALLBACK_BEFORE_HOUR_UTC=14
+          if [ -n "$SCHEDULE" ] && [ "$kind" != announce ]; then
+            now=$(date -u +%H:%M)
+            # 10# so "08"/"09" aren't read as octal
+            if [ $((10#${now%%:*})) -lt "$LATE_FALLBACK_BEFORE_HOUR_UTC" ]; then
+              echo "Scheduled run ($SCHEDULE, $kind) started at $now UTC, after its slot's day ended -- late GitHub fallback, skipping (the Worker dispatches the real post)"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
           flag=""
           if [ "$INPUT_DRY_RUN" = "true" ]; then flag="--dry-run"; fi
           if [ -n "$INPUT_DATE" ]; then
@@ -207,24 +228,28 @@ jobs:
           echo "flag=$flag" >> "$GITHUB_OUTPUT"
 
       - name: Checkout repo
+        if: steps.pick.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
+        if: steps.pick.outputs.skip != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
           cache: 'pip'
 
       - name: Install dependencies
+        if: steps.pick.outputs.skip != 'true'
         run: pip install -r requirements.txt
 
       # goal_of_week.py encodes its clip with ffmpeg. GitHub's Ubuntu images
       # ship it; install only if an image ever doesn't.
       - name: Ensure ffmpeg
-        if: steps.pick.outputs.kind == 'goal-of-week'
+        if: steps.pick.outputs.skip != 'true' && steps.pick.outputs.kind == 'goal-of-week'
         run: command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
 
       - name: Post
+        if: steps.pick.outputs.skip != 'true'
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
@@ -239,7 +264,7 @@ jobs:
         run: python "$SCRIPT" "$KIND" $FLAG
 
       - name: Keep dry-run images
-        if: contains(steps.pick.outputs.flag, '--dry-run')
+        if: steps.pick.outputs.skip != 'true' && contains(steps.pick.outputs.flag, '--dry-run')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: social-${{ steps.pick.outputs.kind }}
@@ -255,8 +280,9 @@ jobs:
         run: |
           curl -fsS -X POST "${WORKER_URL:-https://eyewall-poller.billowing-queen-bf23.workers.dev}/ops/notify" -H "X-Poll-Secret: $POLL_SECRET" -H 'content-type: application/json' -d "{\"source\":\"social-posts.yml\",\"status\":\"failure\",\"title\":\"Social Posts failed\",\"body\":\"$RUN_URL\",\"url\":\"$RUN_URL\"}"
 
+      # A skipped late fallback run isn't reported: it posted nothing.
       - name: Report success
-        if: success()
+        if: success() && steps.pick.outputs.skip != 'true'
         env:
           WORKER_URL: ${{ secrets.WORKER_URL }}
           POLL_SECRET: ${{ secrets.EYEWALL_POLL_SECRET }}
