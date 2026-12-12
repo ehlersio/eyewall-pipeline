@@ -1,6 +1,6 @@
 requests==2.34.2
 python-dotenv==1.2.4
-httpx==0.28.1
+httpx==0.29.0
 supabase==2.34.1
 gotrue==2.12.4
 postgrest==2.34.1
